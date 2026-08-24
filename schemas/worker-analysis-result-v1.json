@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "worker-analysis-result-v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "finding", "evidence_refs", "confidence", "recommended_actions", "unresolved_questions"],
+  "properties": {
+    "status": { "enum": ["completed", "blocked", "failed"] },
+    "finding": { "type": "string" },
+    "evidence_refs": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "recommended_actions": { "type": "array", "items": { "type": "object" } },
+    "unresolved_questions": { "type": "array", "items": { "type": "string" } }
+  }
+}

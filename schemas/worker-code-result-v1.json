@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "worker-code-result-v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "changed_files", "git_diff_stat", "commands_executed", "assumptions", "risks", "verification_request"],
+  "properties": {
+    "status": { "enum": ["completed", "blocked", "failed"] },
+    "summary": { "type": "string" },
+    "changed_files": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "git_diff_stat": { "type": "string" },
+    "commands_executed": { "type": "array", "items": { "type": "string" } },
+    "assumptions": { "type": "array", "items": { "type": "string" } },
+    "risks": { "type": "array", "items": { "type": "string" } },
+    "verification_request": {
+      "type": "object",
+      "required": ["validators"],
+      "properties": {
+        "build_profile": { "type": "string" },
+        "validators": { "type": "array", "items": { "type": "string" }, "uniqueItems": true }
+      }
+    }
+  }
+}

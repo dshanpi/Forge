@@ -1,0 +1,6 @@
+.status-online,
+.status-pass { color: #168b4b; background: #eaf8ef; }
+.status-offline,
+.status-scope_changed,
+.status-fail { color: #bc332e; background: #fff0ef; }
+.status-unchecked { color: #076cf3; background: #eaf3ff; }

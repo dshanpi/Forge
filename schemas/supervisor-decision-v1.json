@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "supervisor-decision-v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decision_id", "project_id", "action", "reason", "allowed_tools"],
+  "properties": {
+    "decision_id": { "type": "string", "minLength": 1 },
+    "project_id": { "type": "string", "minLength": 1 },
+    "task_id": { "type": "string" },
+    "action": { "enum": ["create_task", "spawn_worker", "request_build", "acquire_board", "request_flash", "request_test", "run_validator", "create_docs_job", "create_delivery", "block"] },
+    "provider": { "enum": ["", "codex", "claude-code", "docsagent"] },
+    "role_profile": { "type": "string" },
+    "reason": { "type": "string", "minLength": 1 },
+    "required_inputs": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "allowed_tools": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+    "completion_contract": { "type": "object" }
+  }
+}

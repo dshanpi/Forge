@@ -1,0 +1,4 @@
+interface:
+  display_name: "Forge Development"
+  short_description: "Continue Forge development safely across systems"
+  default_prompt: "Use $forge-development to inspect, implement, verify, and package the next Forge feature."

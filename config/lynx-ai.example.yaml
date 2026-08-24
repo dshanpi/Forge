@@ -1,0 +1,22 @@
+server:
+  listen: 127.0.0.1:43127
+  data_dir: ./data
+  # Authentication tokens belong in LYNX_AI_TOKEN / OS keyring, never here.
+worker_limits:
+  global_max_running: 8
+  per_project_max_running: 3
+  providers:
+    codex: 4
+    claude-code: 4
+    docsagent: 2
+safety:
+  critical_actions_enabled: false
+  repeat_hardware_action_after_restart: false
+providers:
+  simulation_mode: true
+external_runners:
+  transport: streamable-http
+  allowed_hosts: [127.0.0.1, localhost, "::1"]
+  endpoint_path: /mcp
+  registration: explicit-user-action
+  manage_lynx_process: false

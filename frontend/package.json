@@ -1,0 +1,26 @@
+{
+  "name": "lynx-ai-projects-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "desktop:dev": "cd ../desktop && ../frontend/node_modules/.bin/tauri dev",
+    "desktop:build": "cd ../desktop && ../frontend/node_modules/.bin/tauri build"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "^6.0.1",
+    "vite": "^8.0.3",
+    "typescript": "^6.0.2",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+	"@tauri-apps/api": "^2.8.0",
+	"@tauri-apps/cli": "^2.8.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0"
+  }
+}
