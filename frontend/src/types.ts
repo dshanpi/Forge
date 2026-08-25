@@ -18,13 +18,21 @@ export interface Project {
 export interface Task {
   task_id: string;
   project_id: string;
+  baseline_id: string;
   title: string;
+  objective: string;
   type: string;
   priority: string;
   status: string;
+  write_scope: string[];
+  expected_outputs: Record<string, unknown>;
   risk_level: string;
   allowed_providers: string[];
   required_validators: string[];
+  max_attempts: number;
+  attempt_count: number;
+  no_progress_count: number;
+  version: number;
 }
 
 export interface LynxEvent {
@@ -119,4 +127,53 @@ export interface AutomationResult {
   simulation: boolean;
   tasks: AutomationTaskResult[];
   next_gate: string;
+}
+
+export interface BuildRun {
+  build_run_id: string;
+  project_id: string;
+  task_id: string;
+  source_commit: string;
+  build_profile_id: string;
+  build_profile_version: number;
+  execution: "local" | "ssh";
+  status: string;
+  exit_code?: number;
+  log_artifact_id?: string;
+  error_code?: string;
+  error_message?: string;
+  created_at: string;
+}
+
+export interface Operation {
+  operation_id: string;
+  kind: string;
+  project_id: string;
+  task_id?: string;
+  risk_level: string;
+  status: string;
+  parameters_hash: string;
+  error?: string;
+  created_at: string;
+}
+
+export interface WorkflowRow {
+  id: string;
+  project_id: string;
+  task_id?: string;
+  kind: string;
+  status: string;
+  detail: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface StructuredSupervisorRun {
+  supervisor_run_id: string;
+  scope: "global" | "project";
+  project_id?: string;
+  snapshot_version: number;
+  status: string;
+  snapshot?: { snapshot_id: string; projects: unknown[]; global: Record<string, unknown>; policies: Record<string, unknown> };
 }

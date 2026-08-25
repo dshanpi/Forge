@@ -2,15 +2,57 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"time"
 
 	"github.com/dshanpi/Forge/internal/domain"
 	"github.com/dshanpi/Forge/internal/store"
 	"github.com/google/uuid"
 )
+
+func (o *Orchestrator) VerifyArtifact(ctx context.Context, artifactID, actor, correlation string) error {
+	var projectID, taskID, path, expected, status string
+	if err := o.Store.DB().QueryRowContext(ctx, `SELECT project_id,task_id,path,sha256,status FROM artifacts WHERE artifact_id=?`, artifactID).Scan(&projectID, &taskID, &path, &expected, &status); err != nil {
+		return ErrNotFound
+	}
+	if status == "verified" {
+		return nil
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("%w: artifact object unavailable", ErrConflict)
+	}
+	hash := sha256.New()
+	_, copyErr := io.Copy(hash, file)
+	closeErr := file.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	if actual != expected {
+		return fmt.Errorf("%w: artifact digest mismatch", ErrConflict)
+	}
+	_, err = o.commit(ctx, func(tx *sql.Tx) (store.EventInput, error) {
+		result, err := tx.ExecContext(ctx, `UPDATE artifacts SET status='verified' WHERE artifact_id=? AND status='candidate' AND sha256=?`, artifactID, expected)
+		if err != nil {
+			return store.EventInput{}, err
+		}
+		if count, _ := result.RowsAffected(); count != 1 {
+			return store.EventInput{}, fmt.Errorf("%w: artifact is not a candidate", ErrConflict)
+		}
+		return store.EventInput{AggregateType: "artifact", AggregateID: artifactID, ProjectID: projectID, TaskID: taskID, Type: "artifact.verified.v1", ActorType: "validator", ActorID: actor, Payload: map[string]string{"artifact_id": artifactID, "sha256": actual}, CorrelationID: correlation}, nil
+	})
+	return err
+}
 
 type BoardProfileRequest struct {
 	ID        string          `json:"board_profile_id"`
@@ -108,12 +150,13 @@ func (o *Orchestrator) IngestArtifact(ctx context.Context, req IngestArtifactReq
 }
 
 type RecordEvidenceRequest struct {
-	ProjectID  string          `json:"project_id"`
-	TaskID     string          `json:"task_id"`
-	ArtifactID string          `json:"artifact_id"`
-	Type       string          `json:"type"`
-	Summary    string          `json:"summary"`
-	Metadata   json.RawMessage `json:"metadata"`
+	ProjectID     string          `json:"project_id"`
+	TaskID        string          `json:"task_id"`
+	ArtifactID    string          `json:"artifact_id"`
+	Type          string          `json:"type"`
+	Summary       string          `json:"summary"`
+	Authoritative bool            `json:"authoritative"`
+	Metadata      json.RawMessage `json:"metadata"`
 }
 
 func (o *Orchestrator) RecordEvidence(ctx context.Context, req RecordEvidenceRequest, actor, correlation string) (string, error) {
@@ -132,7 +175,7 @@ func (o *Orchestrator) RecordEvidence(ctx context.Context, req RecordEvidenceReq
 		if artifactProject != req.ProjectID || (req.TaskID != "" && artifactTask != "" && artifactTask != req.TaskID) {
 			return store.EventInput{}, fmt.Errorf("%w: evidence artifact crosses project or task boundary", ErrPolicyDenied)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO evidence(evidence_id,project_id,task_id,artifact_id,type,summary,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?)`, id, req.ProjectID, req.TaskID, req.ArtifactID, req.Type, req.Summary, string(req.Metadata), nowString()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO evidence(evidence_id,project_id,task_id,artifact_id,type,summary,authoritative,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, id, req.ProjectID, req.TaskID, req.ArtifactID, req.Type, req.Summary, req.Authoritative, string(req.Metadata), nowString()); err != nil {
 			return store.EventInput{}, err
 		}
 		return store.EventInput{AggregateType: "evidence", AggregateID: id, ProjectID: req.ProjectID, TaskID: req.TaskID, Type: "evidence.created", ActorType: "orchestrator", ActorID: actor, Payload: map[string]string{"evidence_id": id, "artifact_id": req.ArtifactID, "type": req.Type}, CorrelationID: correlation}, nil
@@ -172,6 +215,28 @@ var docTransitions = map[string]map[string]bool{
 }
 
 func (o *Orchestrator) UpdateDocJob(ctx context.Context, id, to string, result json.RawMessage, actor, correlation string) error {
+	var versionResult struct {
+		Version           string          `json:"version"`
+		SourceCommit      string          `json:"source_commit"`
+		ObjectID          string          `json:"object_id"`
+		ContentSHA256     string          `json:"content_sha256"`
+		DependencyRefs    []string        `json:"dependency_refs"`
+		ValidationSummary json.RawMessage `json:"validation_summary"`
+	}
+	if to == "preview_ready" {
+		if err := json.Unmarshal(result, &versionResult); err != nil || versionResult.Version == "" {
+			return fmt.Errorf("%w: preview_ready requires a document version", ErrValidation)
+		}
+		if versionResult.ContentSHA256 == "" {
+			versionResult.ContentSHA256 = hashString(string(result))
+		}
+		if versionResult.ObjectID == "" {
+			versionResult.ObjectID = "inline:" + versionResult.ContentSHA256
+		}
+		if len(versionResult.ValidationSummary) == 0 {
+			versionResult.ValidationSummary = json.RawMessage(`{"legacy_preview":true}`)
+		}
+	}
 	_, err := o.commit(ctx, func(tx *sql.Tx) (store.EventInput, error) {
 		var from, projectID, taskID string
 		if err := tx.QueryRowContext(ctx, `SELECT status,project_id,task_id FROM doc_jobs WHERE doc_job_id=?`, id).Scan(&from, &projectID, &taskID); err != nil {
@@ -188,6 +253,11 @@ func (o *Orchestrator) UpdateDocJob(ctx context.Context, id, to string, result j
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE doc_jobs SET status=?,result_json=?,updated_at=? WHERE doc_job_id=?`, to, string(result), nowString(), id); err != nil {
 			return store.EventInput{}, err
+		}
+		if to == "preview_ready" {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO doc_versions(doc_version_id,doc_job_id,project_id,version_label,source_commit,object_id,content_sha256,dependency_refs_json,validation_summary_json,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,'validated',?)`, "DOCVER-"+uuid.NewString(), id, projectID, versionResult.Version, versionResult.SourceCommit, versionResult.ObjectID, versionResult.ContentSHA256, jsonString(versionResult.DependencyRefs), string(versionResult.ValidationSummary), nowString()); err != nil {
+				return store.EventInput{}, err
+			}
 		}
 		return store.EventInput{AggregateType: "doc_job", AggregateID: id, ProjectID: projectID, TaskID: taskID, Type: "docs." + to, ActorType: "docsagent", ActorID: actor, Payload: map[string]any{"from": from, "to": to, "result": result}, CorrelationID: correlation}, nil
 	})
@@ -222,9 +292,17 @@ func (o *Orchestrator) CreateDelivery(ctx context.Context, req CreateDeliveryReq
 		if projectStatus != string(domain.ProjectDeliveryReady) {
 			return store.EventInput{}, fmt.Errorf("%w: project is not delivery_ready", ErrConflict)
 		}
+		var acceptanceGaps int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM requirements r WHERE r.project_id=? AND r.baseline_id=? AND r.required=1 AND NOT EXISTS (SELECT 1 FROM requirement_traces rt JOIN tasks t ON t.task_id=rt.task_id WHERE rt.baseline_id=r.baseline_id AND rt.requirement_id=r.requirement_id AND rt.disposition<>'not_applicable' AND t.status IN ('passed','completed'))`, req.ProjectID, req.RequirementBaselineID).Scan(&acceptanceGaps); err != nil {
+			return store.EventInput{}, err
+		}
+		if acceptanceGaps > 0 {
+			return store.EventInput{}, fmt.Errorf("%w: %d requirement acceptance gaps remain", ErrConflict, acceptanceGaps)
+		}
 		var validationStatus, validationProject string
-		if err := tx.QueryRowContext(ctx, `SELECT status,project_id FROM validator_runs WHERE validator_run_id=?`, req.AcceptanceRunID).Scan(&validationStatus, &validationProject); err != nil || validationProject != req.ProjectID || validationStatus != "pass" {
-			return store.EventInput{}, fmt.Errorf("%w: acceptance validator has not passed", ErrConflict)
+		var authoritative int
+		if err := tx.QueryRowContext(ctx, `SELECT status,project_id,authoritative FROM validator_runs WHERE validator_run_id=?`, req.AcceptanceRunID).Scan(&validationStatus, &validationProject, &authoritative); err != nil || validationProject != req.ProjectID || validationStatus != "pass" || authoritative != 1 {
+			return store.EventInput{}, fmt.Errorf("%w: authoritative acceptance validator has not passed", ErrConflict)
 		}
 		var firmwareCount int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM artifacts WHERE project_id=? AND type='firmware' AND sha256=? AND source_commit=?`, req.ProjectID, req.FirmwareHash, req.SourceCommit).Scan(&firmwareCount); err != nil {
@@ -234,7 +312,7 @@ func (o *Orchestrator) CreateDelivery(ctx context.Context, req CreateDeliveryReq
 			return store.EventInput{}, fmt.Errorf("%w: firmware is not bound to project and source commit", ErrConflict)
 		}
 		var docsCount int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM doc_jobs WHERE project_id=? AND status IN ('preview_ready','awaiting_approval','publishing','published') AND json_extract(result_json,'$.version')=?`, req.ProjectID, req.DocumentationVersion).Scan(&docsCount); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM doc_versions WHERE project_id=? AND version_label=? AND status IN ('validated','approved','published')`, req.ProjectID, req.DocumentationVersion).Scan(&docsCount); err != nil {
 			return store.EventInput{}, err
 		}
 		if docsCount < 1 {

@@ -82,6 +82,34 @@ func TestSupervisorRequirementPlanAndExecution(t *testing.T) {
 	if running != 3 {
 		t.Fatalf("expected three isolated workers, got %d: %+v", running, result.Tasks)
 	}
+	rows, err := o.Store.DB().Query(`SELECT context_manifest_id FROM worker_runs WHERE project_id='auto'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifestIDs []string
+	for rows.Next() {
+		var manifestID string
+		if err := rows.Scan(&manifestID); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		manifestIDs = append(manifestIDs, manifestID)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, manifestID := range manifestIDs {
+		manifest, err := o.GetContextManifest(context.Background(), manifestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manifest.ProjectID != "auto" || manifest.BaselineID != result.BaselineID || manifest.SourceCommit == "" || len(manifest.Items) < 3 {
+			t.Fatalf("manifest=%+v", manifest)
+		}
+	}
+	if len(manifestIDs) != 3 {
+		t.Fatalf("context manifests=%d", len(manifestIDs))
+	}
 	time.Sleep(150 * time.Millisecond)
 	tasks, err := o.ListTasks(context.Background(), "auto")
 	if err != nil || len(tasks) != 5 {
@@ -132,6 +160,38 @@ func TestBaselineImmutableAndEventCommitted(t *testing.T) {
 	}
 }
 
+func TestPendingOutboxIsReplayedAndAcknowledged(t *testing.T) {
+	o := testOrchestrator(t)
+	seedProject(t, o, "alpha")
+	ctx := context.Background()
+	events, err := o.Store.ListEvents(ctx, 0, "alpha", 10)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("events=%d err=%v", len(events), err)
+	}
+	event := events[len(events)-1]
+	if _, err := o.Store.DB().Exec(`UPDATE outbox SET status='pending',delivered_at=NULL WHERE event_id=?`, event.ID); err != nil {
+		t.Fatal(err)
+	}
+	stream, unsubscribe := o.Hub.Subscribe()
+	defer unsubscribe()
+	count, err := o.DispatchOutbox(ctx, 10)
+	if err != nil || count != 1 {
+		t.Fatalf("count=%d err=%v", count, err)
+	}
+	select {
+	case replayed := <-stream:
+		if replayed.ID != event.ID {
+			t.Fatalf("replayed=%s want=%s", replayed.ID, event.ID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("pending event was not replayed")
+	}
+	pending, err := o.Store.ListPendingOutbox(ctx, 10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("pending=%+v err=%v", pending, err)
+	}
+}
+
 func TestCrossProjectDependencyRejected(t *testing.T) {
 	o := testOrchestrator(t)
 	seedProject(t, o, "alpha")
@@ -168,8 +228,19 @@ func TestLeaseIsExclusiveAcrossProjects(t *testing.T) {
 	if err := o.ReleaseLease(ctx, lease.ID, "tester", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.AcquireLease(ctx, AcquireLeaseRequest{ProjectID: "beta", TaskID: "TASK-B", ResourceType: "board", ResourceID: "BOARD-1"}, "tester", ""); err != nil {
+	replacement, err := o.AcquireLease(ctx, AcquireLeaseRequest{ProjectID: "beta", TaskID: "TASK-B", ResourceType: "board", ResourceID: "BOARD-1"}, "tester", "")
+	if err != nil {
 		t.Fatal(err)
+	}
+	if lease.FencingToken <= 0 || replacement.FencingToken <= lease.FencingToken {
+		t.Fatalf("fencing tokens did not increase: first=%d replacement=%d", lease.FencingToken, replacement.FencingToken)
+	}
+	if _, err := o.RenewLease(ctx, replacement.ID, RenewLeaseRequest{FencingToken: lease.FencingToken, TTLSeconds: 60}, "tester", ""); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("stale fencing token renewed lease: %v", err)
+	}
+	renewed, err := o.RenewLease(ctx, replacement.ID, RenewLeaseRequest{FencingToken: replacement.FencingToken, TTLSeconds: 60}, "tester", "")
+	if err != nil || renewed.FencingToken != replacement.FencingToken || renewed.HeartbeatAt == nil {
+		t.Fatalf("renewed=%+v err=%v", renewed, err)
 	}
 }
 
@@ -229,6 +300,65 @@ func TestRestartDoesNotReplaySideEffects(t *testing.T) {
 	}
 }
 
+func TestRestartRevokesActiveLeaseAndRaisesFence(t *testing.T) {
+	o := testOrchestrator(t)
+	seedProject(t, o, "alpha")
+	ctx := context.Background()
+	if _, err := o.CreateTask(ctx, "alpha", CreateTaskRequest{ID: "TASK-LEASE", Title: "lease", Type: "test"}, "tester", ""); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := o.AcquireLease(ctx, AcquireLeaseRequest{ProjectID: "alpha", TaskID: "TASK-LEASE", ResourceType: "board", ResourceID: "BOARD-1", TTLSeconds: 300}, "tester", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.ReconcileAfterRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var currentToken int64
+	if err := o.Store.DB().QueryRow(`SELECT status FROM resource_leases WHERE lease_id=?`, lease.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Store.DB().QueryRow(`SELECT last_token FROM resource_fencing_counters WHERE resource_type='board' AND resource_id='BOARD-1'`).Scan(&currentToken); err != nil {
+		t.Fatal(err)
+	}
+	if status != "revoked" || currentToken <= lease.FencingToken {
+		t.Fatalf("status=%s old_token=%d current_token=%d", status, lease.FencingToken, currentToken)
+	}
+}
+
+func TestExpiredLeaseIsFencedBeforeResourceIsReallocated(t *testing.T) {
+	o := testOrchestrator(t)
+	seedProject(t, o, "alpha")
+	ctx := context.Background()
+	for _, id := range []string{"TASK-OLD", "TASK-NEW"} {
+		if _, err := o.CreateTask(ctx, "alpha", CreateTaskRequest{ID: id, Title: id, Type: "test"}, "tester", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, err := o.AcquireLease(ctx, AcquireLeaseRequest{ProjectID: "alpha", TaskID: "TASK-OLD", ResourceType: "board", ResourceID: "BOARD-1", TTLSeconds: 60}, "tester", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Store.DB().Exec(`UPDATE resource_leases SET expires_at=? WHERE lease_id=?`, time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano), old.ID); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := o.AcquireLease(ctx, AcquireLeaseRequest{ProjectID: "alpha", TaskID: "TASK-NEW", ResourceType: "board", ResourceID: "BOARD-1", TTLSeconds: 60}, "tester", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.FencingToken <= old.FencingToken+1 {
+		t.Fatalf("expiry and reallocation must each raise fence: old=%d new=%d", old.FencingToken, replacement.FencingToken)
+	}
+	var status string
+	if err := o.Store.DB().QueryRow(`SELECT status FROM resource_leases WHERE lease_id=?`, old.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "expired" {
+		t.Fatalf("old lease status=%s", status)
+	}
+}
+
 func TestRestartInvalidatesPreviouslyOnlineRunner(t *testing.T) {
 	o := testOrchestrator(t)
 	seedProject(t, o, "alpha")
@@ -251,7 +381,10 @@ func TestRestartInvalidatesPreviouslyOnlineRunner(t *testing.T) {
 	}
 }
 
-type fakeLynx struct{ flashCalls int }
+type fakeLynx struct {
+	flashCalls, powerCalls, serialCalls int
+	flashLog, powerLog, serialLog       string
+}
 
 func (f *fakeLynx) HardwareSafetyStatus(context.Context, string, string) (lynx.HardwareSafetyStatus, error) {
 	return lynx.HardwareSafetyStatus{}, nil
@@ -261,13 +394,51 @@ func (f *fakeLynx) StartBuild(context.Context, lynx.BuildRequest) (lynx.BuildRes
 }
 func (f *fakeLynx) StartFlash(_ context.Context, req lynx.FlashRequest) (lynx.FlashResult, error) {
 	f.flashCalls++
-	return lynx.FlashResult{Status: "success", Tool: "existing-lynx-adapter", ExitCode: 0}, nil
+	return lynx.FlashResult{Status: "success", Tool: "existing-lynx-adapter", ExitCode: 0, RawLogPath: f.flashLog}, nil
 }
 func (f *fakeLynx) PowerCycle(context.Context, lynx.PowerCycleRequest) (lynx.ActionResult, error) {
-	return lynx.ActionResult{}, nil
+	f.powerCalls++
+	return lynx.ActionResult{Status: "success", RawLogPath: f.powerLog}, nil
 }
 func (f *fakeLynx) CaptureSerial(context.Context, lynx.SerialCaptureRequest) (lynx.SerialCaptureResult, error) {
-	return lynx.SerialCaptureResult{}, nil
+	f.serialCalls++
+	return lynx.SerialCaptureResult{Status: "success", RawLogPath: f.serialLog}, nil
+}
+
+func TestPowerAndSerialUseScopedLease(t *testing.T) {
+	o := testOrchestrator(t)
+	seedProject(t, o, "alpha")
+	ctx := context.Background()
+	if _, err := o.CreateTask(ctx, "alpha", CreateTaskRequest{ID: "TASK-BOARD-ACTIONS", Title: "board actions", Type: "hardware"}, "tester", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SaveBoardInstance(ctx, BoardInstanceRequest{ID: "BOARD-ACTIONS", BoardProfileID: "alpha-board", USBTopologyPath: "1-4", SerialNumber: "serial-actions", AllowedProjectIDs: []string{"alpha"}}, "tester", ""); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := o.AcquireLease(ctx, AcquireLeaseRequest{ProjectID: "alpha", TaskID: "TASK-BOARD-ACTIONS", ResourceType: "board", ResourceID: "BOARD-ACTIONS"}, "tester", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter := &fakeLynx{}
+	o.Lynx = adapter
+	for _, item := range []struct{ kind, risk string }{{"power_cycle", "high"}, {"serial_capture", "medium"}} {
+		parameters, _ := json.Marshal(BoardActionParameters{BoardID: "BOARD-ACTIONS", LeaseID: lease.ID, FencingToken: lease.FencingToken, TimeoutSeconds: 1})
+		op, err := o.CreateOperation(ctx, CreateOperationRequest{Kind: item.kind, ProjectID: "alpha", TaskID: "TASK-BOARD-ACTIONS", RiskLevel: item.risk, Parameters: parameters, IdempotencyKey: "board-action-" + item.kind}, "tester", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item.risk == "high" {
+			if _, err := o.ApproveOperation(ctx, op.ID, "tester", "confirmed board", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := o.ExecuteHardwareOperation(ctx, op.ID, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if adapter.powerCalls != 1 || adapter.serialCalls != 1 {
+		t.Fatalf("power=%d serial=%d", adapter.powerCalls, adapter.serialCalls)
+	}
 }
 
 func TestFlashRequiresEveryBindingAndExecutesOnce(t *testing.T) {
@@ -300,7 +471,10 @@ func TestFlashRequiresEveryBindingAndExecutesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	params, _ := json.Marshal(FlashParameters{BoardID: "BOARD-1", LeaseID: lease.ID, ArtifactID: item["artifact_id"].(string), BoardProfileID: "alpha-board"})
+	if err := o.VerifyArtifact(ctx, item["artifact_id"].(string), "artifact-validator", ""); err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(FlashParameters{BoardID: "BOARD-1", LeaseID: lease.ID, FencingToken: lease.FencingToken, ArtifactID: item["artifact_id"].(string), BoardProfileID: "alpha-board"})
 	op, err := o.CreateOperation(ctx, CreateOperationRequest{Kind: "flash", ProjectID: "alpha", TaskID: "TASK-FLASH", RiskLevel: "high", Parameters: params, IdempotencyKey: "flash-once"}, "tester", "")
 	if err != nil {
 		t.Fatal(err)
@@ -322,12 +496,23 @@ func TestFlashRequiresEveryBindingAndExecutesOnce(t *testing.T) {
 	if adapter.flashCalls != 1 {
 		t.Fatal("flash was repeated")
 	}
+	var approvalStatus string
+	if err := o.Store.DB().QueryRow(`SELECT status FROM user_approvals WHERE operation_id=?`, op.ID).Scan(&approvalStatus); err != nil || approvalStatus != "consumed" {
+		t.Fatalf("approval status=%s err=%v", approvalStatus, err)
+	}
 }
 
 func TestDeliveryRequiresAndBindsAllFacts(t *testing.T) {
 	o := testOrchestrator(t)
 	seedProject(t, o, "alpha")
 	ctx := context.Background()
+	baselineProject, err := o.GetProject(ctx, "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.CreateTask(ctx, "alpha", CreateTaskRequest{ID: "TASK-DELIVERY-COVERAGE", Title: "delivery coverage", Type: "validation", RequirementRefs: []string{baselineProject.RequirementBaselineID}, RequiredValidators: []string{"BUILD"}}, "tester", ""); err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	source := filepath.Join(dir, "firmware.bin")
 	if err := os.WriteFile(source, []byte("delivery-firmware"), 0o600); err != nil {
@@ -338,14 +523,19 @@ func TestDeliveryRequiresAndBindsAllFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidenceID, err := o.RecordEvidence(ctx, RecordEvidenceRequest{ProjectID: "alpha", ArtifactID: item["artifact_id"].(string), Type: "build.log", Summary: "build evidence"}, "tester", "")
+	evidenceID, err := o.RecordEvidence(ctx, RecordEvidenceRequest{ProjectID: "alpha", ArtifactID: item["artifact_id"].(string), Type: "build.log", Summary: "build evidence", Authoritative: true}, "tester", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	zero := 0
-	validatorID, _, status, err := o.RunValidator(ctx, RunValidatorRequest{ProjectID: "alpha", AcceptanceSpecID: "alpha-acceptance", Rules: []validator.Rule{{ID: "BUILD", Type: "exit_code"}}, Facts: validator.Facts{BuildExitCode: &zero}}, "validator", "")
+	validatorID, _, status, err := o.RunValidator(ctx, RunValidatorRequest{ProjectID: "alpha", TaskID: "TASK-DELIVERY-COVERAGE", AcceptanceSpecID: "alpha-acceptance", Rules: []validator.Rule{{ID: "BUILD", Type: "exit_code"}}, Facts: validator.Facts{BuildExitCode: &zero}, TargetType: "delivery", TargetID: "candidate-1", TargetDigest: "commit-1", ValidatorVersion: "v1", Environment: "real", EvidenceRefs: []string{evidenceID}}, "validator", "")
 	if err != nil || status != "pass" {
 		t.Fatalf("validator status=%s err=%v", status, err)
+	}
+	for _, next := range []domain.TaskStatus{domain.TaskReady, domain.TaskAssigned, domain.TaskRunning, domain.TaskResultReceived, domain.TaskValidating, domain.TaskPassed} {
+		if err := o.TransitionTask(ctx, "TASK-DELIVERY-COVERAGE", next, "system", "test", ""); err != nil {
+			t.Fatalf("task transition %s: %v", next, err)
+		}
 	}
 	docID, err := o.CreateDocJob(ctx, DocJobRequest{ProjectID: "alpha", Type: "release", Facts: json.RawMessage(`{"commit":"commit-1"}`)}, "tester", "")
 	if err != nil {

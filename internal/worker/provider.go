@@ -22,14 +22,15 @@ type Capabilities struct {
 }
 
 type StartRequest struct {
-	WorkerRunID  string
-	ProjectID    string
-	TaskID       string
-	RoleProfile  string
-	Workspace    string
-	Prompt       string
-	AllowedTools []string
-	OutputSchema string
+	WorkerRunID       string
+	ProjectID         string
+	TaskID            string
+	RoleProfile       string
+	Workspace         string
+	Prompt            string
+	AllowedTools      []string
+	OutputSchema      string
+	ContextManifestID string
 }
 
 type Message struct {

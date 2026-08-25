@@ -85,6 +85,26 @@ func (a *MCPAdapter) connect(ctx context.Context, projectID, boardID string) (*m
 }
 func hashBytes(value []byte) string { sum := sha256.Sum256(value); return hex.EncodeToString(sum[:]) }
 
+func (a *MCPAdapter) validateLease(ctx context.Context, leaseID, projectID, taskID, resourceType, resourceID string, fencingToken int64) error {
+	if leaseID == "" || fencingToken <= 0 {
+		return errors.New("lease_id and fencing_token are required for hardware actions")
+	}
+	var leaseProject, leaseTask, leaseResourceType, leaseResourceID, status, expires string
+	var leaseToken, currentToken int64
+	err := a.DB.QueryRowContext(ctx, `SELECT l.project_id,l.task_id,l.resource_type,l.resource_id,l.status,l.expires_at,l.fencing_token,c.last_token FROM resource_leases l JOIN resource_fencing_counters c ON c.resource_type=l.resource_type AND c.resource_id=l.resource_id WHERE l.lease_id=?`, leaseID).Scan(&leaseProject, &leaseTask, &leaseResourceType, &leaseResourceID, &status, &expires, &leaseToken, &currentToken)
+	if err != nil {
+		return fmt.Errorf("read hardware lease: %w", err)
+	}
+	expiry, err := time.Parse(time.RFC3339Nano, expires)
+	if err != nil {
+		return errors.New("hardware lease has an invalid expiry")
+	}
+	if leaseProject != projectID || leaseTask != taskID || leaseResourceType != resourceType || leaseResourceID != resourceID || status != "active" || leaseToken != fencingToken || currentToken != fencingToken || !time.Now().UTC().Before(expiry) {
+		return errors.New("hardware lease is stale, expired, or outside the requested scope")
+	}
+	return nil
+}
+
 func (a *MCPAdapter) HardwareSafetyStatus(ctx context.Context, projectID, boardID string) (HardwareSafetyStatus, error) {
 	client, err := a.connect(ctx, projectID, boardID)
 	if err != nil {
@@ -112,7 +132,12 @@ func (a *MCPAdapter) StartFlash(ctx context.Context, req FlashRequest) (FlashRes
 	if _, err := client.CallTool(ctx, "lynx_scan_flash_devices", map[string]any{}); err != nil {
 		return FlashResult{}, fmt.Errorf("scan scoped LYNX flash target: %w", err)
 	}
-	start, err := client.CallTool(ctx, "lynx_start_flash", map[string]any{"firmwarePath": req.ArtifactPath, "confirmDestructive": true})
+	// Recheck immediately before the destructive call. The external Runner also
+	// receives the fence and must reject a token older than its latest observation.
+	if err := a.validateLease(ctx, req.LeaseID, req.ProjectID, req.TaskID, "board", req.BoardID, req.FencingToken); err != nil {
+		return FlashResult{}, err
+	}
+	start, err := client.CallTool(ctx, "lynx_start_flash", map[string]any{"firmwarePath": req.ArtifactPath, "confirmDestructive": true, "leaseId": req.LeaseID, "fencingToken": req.FencingToken})
 	if err != nil {
 		return FlashResult{}, err
 	}
@@ -163,6 +188,9 @@ func (a *MCPAdapter) StartFlash(ctx context.Context, req FlashRequest) (FlashRes
 	}
 }
 func (a *MCPAdapter) PowerCycle(ctx context.Context, req PowerCycleRequest) (ActionResult, error) {
+	if err := a.validateLease(ctx, req.LeaseID, req.ProjectID, req.TaskID, "board", req.BoardID, req.FencingToken); err != nil {
+		return ActionResult{}, err
+	}
 	client, err := a.connect(ctx, req.ProjectID, req.BoardID)
 	if err != nil {
 		return ActionResult{}, err
@@ -171,7 +199,10 @@ func (a *MCPAdapter) PowerCycle(ctx context.Context, req PowerCycleRequest) (Act
 	if _, err := client.CallTool(ctx, "lynx_power_capabilities", map[string]any{}); err != nil {
 		return ActionResult{}, err
 	}
-	result, err := client.CallTool(ctx, "lynx_power_control", map[string]any{"action": "cycle"})
+	if err := a.validateLease(ctx, req.LeaseID, req.ProjectID, req.TaskID, "board", req.BoardID, req.FencingToken); err != nil {
+		return ActionResult{}, err
+	}
+	result, err := client.CallTool(ctx, "lynx_power_control", map[string]any{"action": "cycle", "leaseId": req.LeaseID, "fencingToken": req.FencingToken})
 	if err != nil {
 		return ActionResult{}, err
 	}
@@ -184,6 +215,9 @@ func (a *MCPAdapter) PowerCycle(ctx context.Context, req PowerCycleRequest) (Act
 	}
 	return ActionResult{Status: "success"}, nil
 }
-func (a *MCPAdapter) CaptureSerial(context.Context, SerialCaptureRequest) (SerialCaptureResult, error) {
+func (a *MCPAdapter) CaptureSerial(ctx context.Context, req SerialCaptureRequest) (SerialCaptureResult, error) {
+	if err := a.validateLease(ctx, req.LeaseID, req.ProjectID, req.TaskID, "board", req.BoardID, req.FencingToken); err != nil {
+		return SerialCaptureResult{}, err
+	}
 	return SerialCaptureResult{}, errors.New("serial capture requires a configured capture artifact sink and is not yet enabled")
 }

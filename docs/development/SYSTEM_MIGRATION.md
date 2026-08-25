@@ -82,6 +82,16 @@ npm --prefix frontend run desktop:build -- --bundles deb
 4. 不会自动重放烧录、电源或正式发布动作；
 5. 项目 Git 仓库、SDK Host、板卡和 Runner 地址按新系统重新绑定。
 
+当前数据库迁移会向既有开发库增加资源 fencing、事件 aggregate version、事务 Outbox 和 ContextManifest。首次启动后应确认：
+
+- `schema_migrations` 已包含版本 1–14；版本 6–11 增加 Supervisor、构建、Validator、文档、需求追踪与 ChangeRequest；版本 12 增加 Worker/Task Attempt、结果摘要和错误指纹；版本 13 增加 HardwareTestPlan；版本 14 增加 Evidence 权威来源标记；
+- 每条新领域事件都有对应 Outbox 记录，未确认记录会在重启后按 `event_id` 重投；
+- 新 WorkerRun 的 `context_manifest_id` 非空，并绑定同一项目、任务、基线和固定 Commit；
+- 旧活动硬件租约在恢复时被撤销且资源 fencing token 已提升。
+- 未完成 HardwareTestPlan 在恢复时被阻断，必须使用新租约创建新计划，不能续用旧 fencing token。
+
+迁移不会自动删除旧数据库。升级前仍需保存离线副本；若完整性检查失败，应停止服务并从副本恢复，不能让模型或手工 SQL 猜测修复业务事实。
+
 ## 7. LYNX 集成边界
 
 LYNX 不随 Forge 源码迁移，也不由 Forge 启停。先在新系统单独安装和配置 LYNX，再通过回环 MCP 地址注册 Runner。不得把 LYNX 源码复制进本仓库。

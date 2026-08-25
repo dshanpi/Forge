@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dshanpi/Forge/internal/domain"
@@ -109,28 +110,45 @@ func (o *Orchestrator) RegisterWorkspace(ctx context.Context, req CreateWorkspac
 }
 
 type SpawnWorkerRequest struct {
-	Provider       string   `json:"provider"`
-	ProjectID      string   `json:"project_id"`
-	TaskID         string   `json:"task_id"`
-	RoleProfile    string   `json:"role_profile"`
-	WorkspaceID    string   `json:"workspace_id"`
-	Prompt         string   `json:"prompt"`
-	AllowedTools   []string `json:"allowed_tools"`
-	ForbiddenTools []string `json:"forbidden_tools"`
-	OutputSchema   string   `json:"output_schema"`
-	RetryOf        string   `json:"retry_of"`
+	Provider       string               `json:"provider"`
+	ProjectID      string               `json:"project_id"`
+	TaskID         string               `json:"task_id"`
+	RoleProfile    string               `json:"role_profile"`
+	WorkspaceID    string               `json:"workspace_id"`
+	Prompt         string               `json:"prompt"`
+	AllowedTools   []string             `json:"allowed_tools"`
+	ForbiddenTools []string             `json:"forbidden_tools"`
+	OutputSchema   string               `json:"output_schema"`
+	RetryOf        string               `json:"retry_of"`
+	ContextItems   []domain.ContextItem `json:"context_items"`
+	OmittedItems   []domain.ContextItem `json:"omitted_items"`
+}
+
+var contextClassifications = []string{"verified_fact", "requirement", "worker_claim", "hypothesis", "user_statement", "stale_fact", "policy"}
+
+func validateContextItems(items []domain.ContextItem) error {
+	for _, item := range items {
+		if item.Type == "" || item.Ref == "" || item.Digest == "" || !slices.Contains(contextClassifications, item.Classification) {
+			return fmt.Errorf("%w: invalid context item %q", ErrValidation, item.Ref)
+		}
+	}
+	return nil
 }
 
 func (o *Orchestrator) SpawnWorker(ctx context.Context, req SpawnWorkerRequest, actor, correlation string) (domain.WorkerRun, error) {
 	if req.OutputSchema != "worker-code-result-v1" && req.OutputSchema != "worker-analysis-result-v1" {
 		return domain.WorkerRun{}, fmt.Errorf("%w: unsupported worker output schema", ErrValidation)
 	}
+	if err := validateContextItems(append(append([]domain.ContextItem{}, req.ContextItems...), req.OmittedItems...)); err != nil {
+		return domain.WorkerRun{}, err
+	}
 	provider, err := o.Workers.Get(req.Provider)
 	if err != nil {
 		return domain.WorkerRun{}, err
 	}
-	var taskProject, status, allowedJSON, workspacePath string
-	if err := o.Store.DB().QueryRowContext(ctx, `SELECT t.project_id,t.status,t.allowed_providers_json,w.path FROM tasks t JOIN workspaces w ON w.workspace_id=? AND w.task_id=t.task_id WHERE t.task_id=?`, req.WorkspaceID, req.TaskID).Scan(&taskProject, &status, &allowedJSON, &workspacePath); err != nil {
+	var taskProject, status, allowedJSON, workspacePath, baseCommit, baselineID, baselineSHA string
+	var attemptCount, maxAttempts int
+	if err := o.Store.DB().QueryRowContext(ctx, `SELECT t.project_id,t.status,t.allowed_providers_json,w.path,w.base_commit,p.requirement_baseline_id,b.sha256,t.attempt_count,t.max_attempts FROM tasks t JOIN projects p ON p.project_id=t.project_id JOIN requirement_baselines b ON b.baseline_id=p.requirement_baseline_id JOIN workspaces w ON w.workspace_id=? AND w.task_id=t.task_id WHERE t.task_id=?`, req.WorkspaceID, req.TaskID).Scan(&taskProject, &status, &allowedJSON, &workspacePath, &baseCommit, &baselineID, &baselineSHA, &attemptCount, &maxAttempts); err != nil {
 		return domain.WorkerRun{}, ErrNotFound
 	}
 	if taskProject != req.ProjectID {
@@ -138,6 +156,9 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, req SpawnWorkerRequest, 
 	}
 	if status != "ready" && status != "assigned" && status != "retry_waiting" {
 		return domain.WorkerRun{}, fmt.Errorf("%w: task is not assignable", ErrConflict)
+	}
+	if attemptCount >= maxAttempts {
+		return domain.WorkerRun{}, fmt.Errorf("%w: task retry budget exhausted", ErrConflict)
 	}
 	var allowedProviders []string
 	_ = json.Unmarshal([]byte(allowedJSON), &allowedProviders)
@@ -148,13 +169,32 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, req SpawnWorkerRequest, 
 		return domain.WorkerRun{}, err
 	}
 	id := uuid.NewString()
+	manifestID := uuid.NewString()
 	now := time.Now().UTC()
-	run := domain.WorkerRun{ID: id, Provider: req.Provider, ProjectID: req.ProjectID, TaskID: req.TaskID, RoleProfile: req.RoleProfile, WorkspaceID: req.WorkspaceID, InputPromptHash: hashString(req.Prompt), AllowedTools: req.AllowedTools, ForbiddenTools: req.ForbiddenTools, Status: domain.WorkerStarting, RetryOf: req.RetryOf, CreatedAt: now, StartedAt: &now}
+	items := append([]domain.ContextItem{{Type: "requirement", Ref: "baseline:" + baselineID, Digest: baselineSHA, Priority: "required", Classification: "requirement"}, {Type: "task", Ref: "task:" + req.TaskID, Digest: hashString(req.TaskID + ":" + req.RoleProfile), Priority: "required", Classification: "verified_fact"}, {Type: "prompt", Ref: "worker-input:" + id, Digest: hashString(req.Prompt), Priority: "required", Classification: "user_statement"}}, req.ContextItems...)
+	manifest := domain.ContextManifest{ID: manifestID, ProjectID: req.ProjectID, TaskID: req.TaskID, BaselineID: baselineID, SourceCommit: baseCommit, Items: items, OmittedItems: req.OmittedItems, CreatedAt: now}
+	run := domain.WorkerRun{ID: id, Provider: req.Provider, ProjectID: req.ProjectID, TaskID: req.TaskID, RoleProfile: req.RoleProfile, WorkspaceID: req.WorkspaceID, ContextManifestID: manifestID, InputPromptHash: hashString(req.Prompt), AllowedTools: req.AllowedTools, ForbiddenTools: req.ForbiddenTools, Status: domain.WorkerStarting, RetryOf: req.RetryOf, Attempt: attemptCount + 1, CreatedAt: now, StartedAt: &now}
 	_, err = o.commit(ctx, func(tx *sql.Tx) (store.EventInput, error) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_runs(worker_run_id,provider,project_id,task_id,role_profile,workspace_id,input_prompt_hash,output_schema,allowed_tools_json,forbidden_tools_json,status,retry_of,started_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.ID, run.Provider, run.ProjectID, run.TaskID, run.RoleProfile, run.WorkspaceID, run.InputPromptHash, req.OutputSchema, jsonString(run.AllowedTools), jsonString(run.ForbiddenTools), run.Status, run.RetryOf, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO context_manifests(manifest_id,project_id,task_id,baseline_id,source_commit,items_json,omitted_items_json,created_at) VALUES(?,?,?,?,?,?,?,?)`, manifest.ID, manifest.ProjectID, manifest.TaskID, manifest.BaselineID, manifest.SourceCommit, jsonString(manifest.Items), jsonString(manifest.OmittedItems), now.Format(time.RFC3339Nano)); err != nil {
 			return store.EventInput{}, err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status='assigned',updated_at=? WHERE task_id=?`, nowString(), req.TaskID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO worker_runs(worker_run_id,provider,project_id,task_id,role_profile,workspace_id,context_manifest_id,input_prompt_hash,output_schema,allowed_tools_json,forbidden_tools_json,status,retry_of,attempt,started_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, run.ID, run.Provider, run.ProjectID, run.TaskID, run.RoleProfile, run.WorkspaceID, run.ContextManifestID, run.InputPromptHash, req.OutputSchema, jsonString(run.AllowedTools), jsonString(run.ForbiddenTools), run.Status, run.RetryOf, run.Attempt, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			return store.EventInput{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO task_attempts(task_id,attempt,worker_run_id,provider,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)`, req.TaskID, run.Attempt, run.ID, run.Provider, "starting", now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			return store.EventInput{}, err
+		}
+		updated, err := tx.ExecContext(ctx, `UPDATE tasks SET status='assigned',attempt_count=attempt_count+1,version=version+1,updated_at=? WHERE task_id=? AND attempt_count=? AND attempt_count<max_attempts`, nowString(), req.TaskID, attemptCount)
+		if err != nil {
+			return store.EventInput{}, err
+		}
+		if count, _ := updated.RowsAffected(); count != 1 {
+			return store.EventInput{}, fmt.Errorf("%w: task attempt raced or budget exhausted", ErrConflict)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE scheduler_project_state SET deficit=deficit+100,updated_at=? WHERE project_id IN (SELECT project_id FROM projects WHERE status='active')`, nowString()); err != nil {
+			return store.EventInput{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE scheduler_project_state SET deficit=MAX(deficit-100,0),updated_at=? WHERE project_id=?`, nowString(), req.ProjectID); err != nil {
 			return store.EventInput{}, err
 		}
 		return store.EventInput{AggregateType: "worker_run", AggregateID: id, ProjectID: req.ProjectID, TaskID: req.TaskID, Type: "worker.started", ActorType: "supervisor", ActorID: actor, Payload: run, CorrelationID: correlation}, nil
@@ -162,7 +202,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, req SpawnWorkerRequest, 
 	if err != nil {
 		return domain.WorkerRun{}, err
 	}
-	handle, startErr := provider.Start(context.Background(), worker.StartRequest{WorkerRunID: id, ProjectID: req.ProjectID, TaskID: req.TaskID, RoleProfile: req.RoleProfile, Workspace: workspacePath, Prompt: req.Prompt, AllowedTools: req.AllowedTools, OutputSchema: req.OutputSchema})
+	handle, startErr := provider.Start(context.Background(), worker.StartRequest{WorkerRunID: id, ProjectID: req.ProjectID, TaskID: req.TaskID, RoleProfile: req.RoleProfile, Workspace: workspacePath, Prompt: req.Prompt, AllowedTools: req.AllowedTools, OutputSchema: req.OutputSchema, ContextManifestID: manifestID})
 	if startErr != nil {
 		_ = o.updateWorkerStatus(context.Background(), id, domain.WorkerProviderError, "", startErr.Error(), correlation)
 		return domain.WorkerRun{}, startErr
@@ -173,6 +213,26 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, req SpawnWorkerRequest, 
 		return domain.WorkerRun{}, err
 	}
 	return run, nil
+}
+
+func (o *Orchestrator) GetContextManifest(ctx context.Context, id string) (domain.ContextManifest, error) {
+	var manifest domain.ContextManifest
+	var itemsJSON, omittedJSON, created string
+	err := o.Store.DB().QueryRowContext(ctx, `SELECT manifest_id,project_id,task_id,baseline_id,source_commit,items_json,omitted_items_json,created_at FROM context_manifests WHERE manifest_id=?`, id).Scan(&manifest.ID, &manifest.ProjectID, &manifest.TaskID, &manifest.BaselineID, &manifest.SourceCommit, &itemsJSON, &omittedJSON, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return manifest, ErrNotFound
+	}
+	if err != nil {
+		return manifest, err
+	}
+	if err := json.Unmarshal([]byte(itemsJSON), &manifest.Items); err != nil {
+		return manifest, err
+	}
+	if err := json.Unmarshal([]byte(omittedJSON), &manifest.OmittedItems); err != nil {
+		return manifest, err
+	}
+	manifest.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+	return manifest, nil
 }
 
 func (o *Orchestrator) checkWorkerLimits(ctx context.Context, projectID, provider string) error {
@@ -212,6 +272,14 @@ func (o *Orchestrator) updateWorkerStatus(ctx context.Context, id string, status
 		if _, err := tx.ExecContext(ctx, `UPDATE worker_runs SET status=?,session_id=CASE WHEN ?<>'' THEN ? ELSE session_id END,error=?,ended_at=? WHERE worker_run_id=?`, status, sessionID, sessionID, message, ended, id); err != nil {
 			return store.EventInput{}, err
 		}
+		attemptStatus := string(status)
+		fingerprint := ""
+		if message != "" {
+			fingerprint = hashString(strings.ToLower(strings.TrimSpace(message)))
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE task_attempts SET status=?,error_fingerprint=CASE WHEN ?<>'' THEN ? ELSE error_fingerprint END,updated_at=? WHERE worker_run_id=?`, attemptStatus, fingerprint, fingerprint, nowString(), id); err != nil {
+			return store.EventInput{}, err
+		}
 		if status == domain.WorkerRunning {
 			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status='running',updated_at=? WHERE task_id=? AND status='assigned'`, nowString(), taskID); err != nil {
 				return store.EventInput{}, err
@@ -244,18 +312,29 @@ func (o *Orchestrator) RefreshWorker(ctx context.Context, id, correlation string
 			_ = o.updateWorkerStatus(context.Background(), id, domain.WorkerProviderError, "", "structured result validation failed: "+err.Error(), correlation)
 			return domain.WorkerProviderError, fmt.Errorf("%w: worker result schema: %v", ErrValidation, err)
 		}
+		resultDigest := hashString(string(result))
 		_, err = o.commit(ctx, func(tx *sql.Tx) (store.EventInput, error) {
 			var projectID, taskID string
-			if err := tx.QueryRowContext(ctx, `SELECT project_id,task_id FROM worker_runs WHERE worker_run_id=?`, id).Scan(&projectID, &taskID); err != nil {
+			var attempt int
+			if err := tx.QueryRowContext(ctx, `SELECT project_id,task_id,attempt FROM worker_runs WHERE worker_run_id=?`, id).Scan(&projectID, &taskID, &attempt); err != nil {
 				return store.EventInput{}, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE worker_runs SET status='completed',structured_result_json=?,ended_at=? WHERE worker_run_id=?`, string(result), nowString(), id); err != nil {
 				return store.EventInput{}, err
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status='result_received',updated_at=? WHERE task_id=? AND status IN ('assigned','running')`, nowString(), taskID); err != nil {
+			var previousDigest string
+			_ = tx.QueryRowContext(ctx, `SELECT result_digest FROM task_attempts WHERE task_id=? AND attempt<? AND result_digest<>'' ORDER BY attempt DESC LIMIT 1`, taskID, attempt).Scan(&previousDigest)
+			noProgressDelta := 0
+			if previousDigest == resultDigest {
+				noProgressDelta = 1
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE task_attempts SET status='completed',result_digest=?,updated_at=? WHERE worker_run_id=?`, resultDigest, nowString(), id); err != nil {
 				return store.EventInput{}, err
 			}
-			return store.EventInput{AggregateType: "worker_run", AggregateID: id, ProjectID: projectID, TaskID: taskID, Type: "worker.completed", ActorType: "provider", ActorID: providerName, Payload: json.RawMessage(result), CorrelationID: correlation}, nil
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET status=CASE WHEN no_progress_count+?>=2 THEN 'blocked' ELSE 'result_received' END,no_progress_count=no_progress_count+?,version=version+1,updated_at=? WHERE task_id=? AND status IN ('assigned','running')`, noProgressDelta, noProgressDelta, nowString(), taskID); err != nil {
+				return store.EventInput{}, err
+			}
+			return store.EventInput{AggregateType: "worker_run", AggregateID: id, ProjectID: projectID, TaskID: taskID, Type: "worker.completed", ActorType: "provider", ActorID: providerName, Payload: map[string]any{"result": json.RawMessage(result), "result_digest": resultDigest, "no_progress": noProgressDelta == 1}, CorrelationID: correlation}, nil
 		})
 		return status, err
 	}

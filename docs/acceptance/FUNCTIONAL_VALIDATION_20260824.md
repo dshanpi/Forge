@@ -2,7 +2,7 @@
 
 ## 结论
 
-最终模拟功能回归运行 `FUNC-20260824T022512Z` 共执行 63 项检查，结果为 63 PASS、0 FAIL。新增覆盖“需求生成五节点任务 DAG、确认基线并自动启动三个隔离 Worker、结构化结果进入确定性验证门禁”。Go、React/TypeScript、Rust/Tauri 的静态检查、单元测试和构建均通过。
+最终模拟功能回归运行 `FUNC-20260824T121451Z` 共执行 66 项检查，结果为 66 PASS、0 FAIL。覆盖需求生成五节点任务 DAG、确认基线并自动启动三个隔离 Worker、结构化结果进入确定性验证门禁，以及调度 Ready 判定。Go、React/TypeScript、Rust/Tauri 的静态检查、单元测试和构建均通过。
 
 本报告中的功能门禁均为 `simulated`、`authoritative=false`。没有真实开发板、SDK Host 和外部 LYNX Runner 证据，因此 `RELEASE-REAL-HIL` 保持 `blocked`，当前版本不得作为正式硬件交付通过。
 
@@ -15,6 +15,7 @@
 | 需求基线 | PASS | 创建、确认、确认后不可静默覆盖 |
 | Task/Worker/Workspace | PASS | DAG、状态变更、Codex/Claude 模拟 Worker、结构化结果、独立 Worktree |
 | Runner 与租约 | PASS | Runner 注册/检查、项目作用域拒绝、远端 endpoint 拒绝、租约互斥与释放 |
+| HardwareTestPlan | PASS | 固定 Artifact/Board/Lease/fencing，逐步执行、审批暂停、原始日志 Evidence、模拟证据非权威 |
 | Policy 与审批 | PASS | High 风险待审批、幂等重放、幂等参数冲突、Critical 默认拒绝 |
 | Validator | PASS | pass、fail、inconclusive 分支 |
 | Docs | PASS | 文档状态机、非法状态转换拒绝 |
@@ -24,7 +25,7 @@
 | Supervisor 自动开发 | PASS | 计划预览无副作用、确认后创建基线、五节点 DAG、一个可写与两个只读 Worktree、三个 Worker 自动启动 |
 | CLI Provider 探测 | PASS | 已发现并注册本机 Codex 与 Claude Code，均已登录；默认计划优先真实 CLI，显式 `-sim` 保持全链路模拟 |
 
-完整逐项结果见 `data/functional-reports/FUNC-20260824T022512Z.json`。
+完整逐项结果由本次隔离测试写入 `/tmp/forge-functional-final-v14-reports/FUNC-20260824T121451Z.json`，不提交运行数据到仓库。
 
 ## 本轮发现并修复
 
@@ -45,11 +46,11 @@
 
 ## 证据与产物
 
-- 最终功能回归：`data/functional-reports/FUNC-20260824T022512Z.json`
+- 最终功能回归：`/tmp/forge-functional-final-v14-reports/FUNC-20260824T121451Z.json`（模拟、非权威、仓库外临时数据）
 - 桌面生命周期运行：`data/functional-reports/FUNC-20260824T015003Z.json`
 - Supervisor 页面截图：`data/functional-reports/FORGE-SUPERVISOR-PAGE-20260824.png`
 - Linux 安装包：`desktop/target/release/bundle/deb/Forge_0.1.0_amd64.deb`
-- 安装包 SHA256：`f95ae9c832c52dd489174d00abf325da729e6269d50e35ef3af1097312a382c3`
+- 安装包 SHA256：`c035e4752991e560ba3c2b4c32f7f4b00d1a83b093285aeb7ab7f11734c499d7`
 
 ## 未验证项
 

@@ -1,4 +1,4 @@
-import type { AutomationResult, GateRecord, LynxEvent, Project, ProviderCapabilities, RunnerChannel, SupervisorPlan, Task } from "./types";
+import type { AutomationResult, BuildRun, GateRecord, LynxEvent, Operation, Project, ProviderCapabilities, RunnerChannel, StructuredSupervisorRun, SupervisorPlan, Task, WorkflowRow } from "./types";
 
 type Items<T> = { items: T[] };
 type ApiError = { error?: { message?: string; correlation_id?: string } };
@@ -29,6 +29,12 @@ export class LynxAIClient {
   async runners(): Promise<RunnerChannel[]> { return (await this.request<Items<RunnerChannel>>("/runners")).items ?? []; }
   async gates(projectID?: string): Promise<GateRecord[]> { const query = projectID ? `?project_id=${encodeURIComponent(projectID)}` : ""; return (await this.request<Items<GateRecord>>(`/gates${query}`)).items ?? []; }
   async events(after = 0): Promise<LynxEvent[]> { return (await this.request<Items<LynxEvent>>(`/events?after=${after}&limit=200`)).items ?? []; }
+  async builds(projectID?: string): Promise<BuildRun[]> { const query = projectID ? `?project_id=${encodeURIComponent(projectID)}` : ""; return (await this.request<Items<BuildRun>>(`/builds/runs${query}`)).items ?? []; }
+  async operations(projectID?: string): Promise<Operation[]> { const query = projectID ? `?project_id=${encodeURIComponent(projectID)}` : ""; return (await this.request<Items<Operation>>(`/operations${query}`)).items ?? []; }
+  async workflow(kind: "workers" | "docs/jobs" | "deliveries" | "hardware-test-plans", projectID?: string): Promise<WorkflowRow[]> { const query = projectID ? `?project_id=${encodeURIComponent(projectID)}` : ""; return (await this.request<Items<WorkflowRow>>(`/${kind}${query}`)).items ?? []; }
+  async approveOperation(operationID: string, reason: string): Promise<{ approval_id: string; status: string }> { return this.request(`/operations/${encodeURIComponent(operationID)}/approve`, { method: "POST", body: JSON.stringify({ reason }) }); }
+  async transitionProject(projectID: string, status: string): Promise<void> { await this.request(`/projects/${encodeURIComponent(projectID)}/status`, { method: "POST", body: JSON.stringify({ status }) }); }
+  async startSupervisorRun(projectID: string): Promise<StructuredSupervisorRun> { return this.request("/supervisor/runs", { method: "POST", body: JSON.stringify({ project_id: projectID, trigger_type: "user", trigger_ref: "desktop.manual_replan", model_provider: "configured" }) }); }
   async planRequirement(projectID: string, requirement: string, provider?: string): Promise<SupervisorPlan> {
     return this.request("/supervisor/plan", { method: "POST", body: JSON.stringify({ project_id: projectID, requirement, provider: provider || undefined }) });
   }

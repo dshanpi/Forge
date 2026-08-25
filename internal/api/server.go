@@ -125,12 +125,28 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.supervisorOverview(w, r)
 	case len(parts) == 2 && parts[0] == "supervisor" && parts[1] == "decisions" && r.Method == http.MethodPost:
 		s.recordSupervisorDecision(w, r)
+	case len(parts) == 2 && parts[0] == "supervisor" && parts[1] == "runs" && r.Method == http.MethodPost:
+		s.startSupervisorRun(w, r)
+	case len(parts) == 3 && parts[0] == "supervisor" && parts[1] == "runs" && r.Method == http.MethodGet:
+		s.getSupervisorRun(w, r, parts[2])
+	case len(parts) == 4 && parts[0] == "supervisor" && parts[1] == "runs" && parts[3] == "decisions" && r.Method == http.MethodPost:
+		s.applySupervisorDecision(w, r, parts[2])
 	case len(parts) == 2 && parts[0] == "supervisor" && parts[1] == "plan" && r.Method == http.MethodPost:
 		s.planRequirement(w, r)
 	case len(parts) == 2 && parts[0] == "supervisor" && parts[1] == "execute" && r.Method == http.MethodPost:
 		s.executeRequirement(w, r)
+	case len(parts) == 2 && parts[0] == "scheduler" && parts[1] == "ready" && r.Method == http.MethodGet:
+		s.readyCandidates(w, r)
 	case len(parts) == 2 && parts[0] == "projects" && r.Method == http.MethodGet:
 		s.getProject(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "acceptance-gaps" && r.Method == http.MethodGet:
+		s.acceptanceGaps(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "change-requests" && r.Method == http.MethodPost:
+		s.createChangeRequest(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "change-requests" && parts[2] == "analyze" && r.Method == http.MethodPost:
+		s.analyzeChangeRequest(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "change-requests" && parts[2] == "approve" && r.Method == http.MethodPost:
+		s.approveChangeRequest(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "status" && r.Method == http.MethodPost:
 		s.transitionProject(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "requirements" && r.Method == http.MethodPost:
@@ -149,10 +165,28 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Orchestrator.Workers.List(r.Context()))
 	case len(parts) == 1 && parts[0] == "workers" && r.Method == http.MethodPost:
 		s.spawnWorker(w, r)
+	case len(parts) == 2 && parts[0] == "builds" && parts[1] == "profiles" && r.Method == http.MethodPost:
+		s.saveBuildProfile(w, r)
+	case len(parts) == 2 && parts[0] == "builds" && parts[1] == "runs" && r.Method == http.MethodPost:
+		s.createBuildRun(w, r)
+	case len(parts) == 3 && parts[0] == "builds" && parts[1] == "runs" && r.Method == http.MethodGet:
+		s.getBuildRun(w, r, parts[2])
+	case len(parts) == 2 && parts[0] == "builds" && parts[1] == "runs" && r.Method == http.MethodGet:
+		s.listBuildRuns(w, r)
+	case len(parts) == 1 && parts[0] == "operations" && r.Method == http.MethodGet:
+		s.listOperations(w, r)
+	case len(parts) == 1 && parts[0] == "workers" && r.Method == http.MethodGet:
+		s.listWorkflowRows(w, r, "worker_runs")
+	case len(parts) == 2 && parts[0] == "docs" && parts[1] == "jobs" && r.Method == http.MethodGet:
+		s.listWorkflowRows(w, r, "doc_jobs")
+	case len(parts) == 1 && parts[0] == "deliveries" && r.Method == http.MethodGet:
+		s.listWorkflowRows(w, r, "deliveries")
 	case len(parts) == 3 && parts[0] == "workers" && parts[2] == "refresh" && r.Method == http.MethodPost:
 		s.refreshWorker(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "workers" && parts[2] == "control" && r.Method == http.MethodPost:
 		s.controlWorker(w, r, parts[1])
+	case len(parts) == 2 && parts[0] == "context-manifests" && r.Method == http.MethodGet:
+		s.getContextManifest(w, r, parts[1])
 	case len(parts) == 1 && parts[0] == "leases" && r.Method == http.MethodPost:
 		s.acquireLease(w, r)
 	case len(parts) == 1 && parts[0] == "runners" && r.Method == http.MethodPost:
@@ -163,12 +197,22 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.checkRunner(w, r, parts[1])
 	case len(parts) == 2 && parts[0] == "leases" && r.Method == http.MethodDelete:
 		s.releaseLease(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "leases" && parts[2] == "heartbeat" && r.Method == http.MethodPost:
+		s.renewLease(w, r, parts[1])
 	case len(parts) == 1 && parts[0] == "operations" && r.Method == http.MethodPost:
 		s.createOperation(w, r)
 	case len(parts) == 3 && parts[0] == "operations" && parts[2] == "approve" && r.Method == http.MethodPost:
 		s.approveOperation(w, r, parts[1])
 	case len(parts) == 3 && parts[0] == "operations" && parts[2] == "execute" && r.Method == http.MethodPost:
 		s.executeOperation(w, r, parts[1])
+	case len(parts) == 1 && parts[0] == "hardware-test-plans" && r.Method == http.MethodPost:
+		s.createHardwareTestPlan(w, r)
+	case len(parts) == 1 && parts[0] == "hardware-test-plans" && r.Method == http.MethodGet:
+		s.listWorkflowRows(w, r, "hardware_test_plans")
+	case len(parts) == 2 && parts[0] == "hardware-test-plans" && r.Method == http.MethodGet:
+		s.getHardwareTestPlan(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "hardware-test-plans" && parts[2] == "advance" && r.Method == http.MethodPost:
+		s.advanceHardwareTestPlan(w, r, parts[1])
 	case len(parts) == 2 && parts[0] == "validators" && parts[1] == "runs" && r.Method == http.MethodPost:
 		s.runValidator(w, r)
 	case len(parts) == 2 && parts[0] == "boards" && parts[1] == "profiles" && r.Method == http.MethodPost:
@@ -179,12 +223,24 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.createDocJob(w, r)
 	case len(parts) == 4 && parts[0] == "docs" && parts[1] == "jobs" && parts[3] == "status" && r.Method == http.MethodPost:
 		s.updateDocJob(w, r, parts[2])
+	case len(parts) == 4 && parts[0] == "docs" && parts[1] == "versions" && parts[3] == "publish" && r.Method == http.MethodPost:
+		s.requestDocPublication(w, r, parts[2])
+	case len(parts) == 3 && parts[0] == "publications" && parts[2] == "reconcile-simulated" && r.Method == http.MethodPost:
+		s.reconcileSimulatedPublication(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "publications" && parts[2] == "rollback" && r.Method == http.MethodPost:
+		s.requestPublicationRollback(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "publications" && parts[2] == "reconcile-rollback-simulated" && r.Method == http.MethodPost:
+		s.reconcileSimulatedRollback(w, r, parts[1])
+	case len(parts) == 3 && parts[0] == "projects" && parts[2] == "docs-stale" && r.Method == http.MethodPost:
+		s.markDocsStale(w, r, parts[1])
 	case len(parts) == 1 && parts[0] == "deliveries" && r.Method == http.MethodPost:
 		s.createDelivery(w, r)
 	case len(parts) == 3 && parts[0] == "deliveries" && parts[2] == "decision" && r.Method == http.MethodPost:
 		s.decideDelivery(w, r, parts[1])
 	case len(parts) == 1 && parts[0] == "evidence" && r.Method == http.MethodPost:
 		s.recordEvidence(w, r)
+	case len(parts) == 3 && parts[0] == "artifacts" && parts[2] == "verify" && r.Method == http.MethodPost:
+		s.verifyArtifact(w, r, parts[1])
 	case len(parts) == 1 && parts[0] == "gates" && r.Method == http.MethodPost:
 		s.recordGate(w, r)
 	case len(parts) == 1 && parts[0] == "gates" && r.Method == http.MethodGet:
@@ -272,6 +328,151 @@ func (s *Server) recordSupervisorDecision(w http.ResponseWriter, r *http.Request
 	}
 	writeJSON(w, 202, map[string]string{"decision_id": decision.ID, "status": "accepted"})
 }
+func (s *Server) startSupervisorRun(w http.ResponseWriter, r *http.Request) {
+	var request service.StartSupervisorRunRequest
+	if !decodeOrError(w, r, &request) {
+		return
+	}
+	run, err := s.Orchestrator.StartSupervisorRun(r.Context(), request, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, run)
+}
+func (s *Server) getSupervisorRun(w http.ResponseWriter, r *http.Request, id string) {
+	run, results, err := s.Orchestrator.GetSupervisorRun(r.Context(), id)
+	if err != nil {
+		writeError(w, r.Context(), http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run, "action_results": results})
+}
+func (s *Server) applySupervisorDecision(w http.ResponseWriter, r *http.Request, id string) {
+	var decision domain.StructuredSupervisorDecision
+	if !decodeOrError(w, r, &decision) {
+		return
+	}
+	results, err := s.Orchestrator.ApplySupervisorDecision(r.Context(), id, decision, "configured-supervisor", correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), http.StatusConflict, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"supervisor_run_id": id, "status": "applied", "action_results": results})
+}
+func (s *Server) saveBuildProfile(w http.ResponseWriter, r *http.Request) {
+	var request service.SaveBuildProfileRequest
+	if !decodeOrError(w, r, &request) {
+		return
+	}
+	profile, err := s.Orchestrator.SaveBuildProfile(r.Context(), request, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), http.StatusUnprocessableEntity, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, profile)
+}
+func (s *Server) createBuildRun(w http.ResponseWriter, r *http.Request) {
+	var request service.CreateBuildRunRequest
+	if !decodeOrError(w, r, &request) {
+		return
+	}
+	run, err := s.Orchestrator.CreateBuildRun(r.Context(), request, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), http.StatusUnprocessableEntity, err)
+		return
+	}
+	go func() { _ = s.Orchestrator.ExecuteBuildRun(context.Background(), run.ID, "build-executor") }()
+	writeJSON(w, http.StatusAccepted, run)
+}
+func (s *Server) getBuildRun(w http.ResponseWriter, r *http.Request, id string) {
+	run, err := s.Orchestrator.GetBuildRun(r.Context(), id)
+	if err != nil {
+		writeError(w, r.Context(), http.StatusNotFound, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+func (s *Server) listBuildRuns(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Orchestrator.ListBuildRuns(r.Context(), r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+func (s *Server) listOperations(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Orchestrator.ListOperations(r.Context(), r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+func (s *Server) listWorkflowRows(w http.ResponseWriter, r *http.Request, table string) {
+	items, err := s.Orchestrator.ListWorkflowRows(r.Context(), table, r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+func (s *Server) requestDocPublication(w http.ResponseWriter, r *http.Request, versionID string) {
+	var request service.RequestPublicationRequest
+	if !decodeOrError(w, r, &request) {
+		return
+	}
+	request.DocVersionID = versionID
+	publicationID, operationID, err := s.Orchestrator.RequestDocPublication(r.Context(), request, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"publication_id": publicationID, "operation_id": operationID, "status": "pending_approval"})
+}
+func (s *Server) reconcileSimulatedPublication(w http.ResponseWriter, r *http.Request, id string) {
+	var body struct {
+		ObservedDigest string `json:"observed_digest"`
+		PublicURL      string `json:"public_url"`
+	}
+	if !decodeOrError(w, r, &body) {
+		return
+	}
+	if err := s.Orchestrator.ReconcileSimulatedPublication(r.Context(), id, body.ObservedDigest, body.PublicURL, "simulated-docs-adapter", correlation(r.Context())); err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"publication_id": id, "status": "published", "authoritative": false})
+}
+func (s *Server) markDocsStale(w http.ResponseWriter, r *http.Request, projectID string) {
+	var body struct {
+		DependencyRef string `json:"dependency_ref"`
+	}
+	if !decodeOrError(w, r, &body) {
+		return
+	}
+	count, err := s.Orchestrator.MarkDocumentationStale(r.Context(), projectID, body.DependencyRef, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"affected": count})
+}
+func (s *Server) requestPublicationRollback(w http.ResponseWriter, r *http.Request, id string) {
+	operationID, err := s.Orchestrator.RequestPublicationRollback(r.Context(), id, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"publication_id": id, "operation_id": operationID, "status": "pending_approval"})
+}
+func (s *Server) reconcileSimulatedRollback(w http.ResponseWriter, r *http.Request, id string) {
+	if err := s.Orchestrator.ReconcileSimulatedRollback(r.Context(), id, "simulated-docs-adapter", correlation(r.Context())); err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"publication_id": id, "status": "rolled_back", "authoritative": false})
+}
 func (s *Server) planRequirement(w http.ResponseWriter, r *http.Request) {
 	var req service.SupervisorPlanRequest
 	if !decodeOrError(w, r, &req) {
@@ -296,6 +497,15 @@ func (s *Server) executeRequirement(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, result)
 }
+func (s *Server) readyCandidates(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	items, err := s.Orchestrator.ReadyCandidates(r.Context(), limit)
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
 func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 	result, err := s.Orchestrator.GetProject(r.Context(), id)
 	if err != nil {
@@ -303,6 +513,43 @@ func (s *Server) getProject(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	writeJSON(w, 200, result)
+}
+func (s *Server) acceptanceGaps(w http.ResponseWriter, r *http.Request, id string) {
+	items, err := s.Orchestrator.AcceptanceGaps(r.Context(), id, r.URL.Query().Get("passed") == "true")
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+func (s *Server) createChangeRequest(w http.ResponseWriter, r *http.Request, projectID string) {
+	var request service.CreateChangeRequestRequest
+	if !decodeOrError(w, r, &request) {
+		return
+	}
+	request.ProjectID = projectID
+	id, err := s.Orchestrator.CreateChangeRequest(r.Context(), request, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"change_request_id": id, "status": "draft"})
+}
+func (s *Server) analyzeChangeRequest(w http.ResponseWriter, r *http.Request, id string) {
+	impact, err := s.Orchestrator.AnalyzeChangeRequest(r.Context(), id, "configured-supervisor", correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"change_request_id": id, "status": "awaiting_approval", "impact_snapshot": impact})
+}
+func (s *Server) approveChangeRequest(w http.ResponseWriter, r *http.Request, id string) {
+	baselineID, err := s.Orchestrator.ApproveChangeRequest(r.Context(), id, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"change_request_id": id, "status": "implemented", "resulting_baseline_id": baselineID})
 }
 func (s *Server) transitionProject(w http.ResponseWriter, r *http.Request, id string) {
 	var body struct {
@@ -418,6 +665,14 @@ func (s *Server) controlWorker(w http.ResponseWriter, r *http.Request, id string
 	}
 	writeJSON(w, 200, map[string]string{"status": "accepted"})
 }
+func (s *Server) getContextManifest(w http.ResponseWriter, r *http.Request, id string) {
+	result, err := s.Orchestrator.GetContextManifest(r.Context(), id)
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
 func (s *Server) acquireLease(w http.ResponseWriter, r *http.Request) {
 	var req service.AcquireLeaseRequest
 	if !decodeOrError(w, r, &req) {
@@ -436,6 +691,18 @@ func (s *Server) releaseLease(w http.ResponseWriter, r *http.Request, id string)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+func (s *Server) renewLease(w http.ResponseWriter, r *http.Request, id string) {
+	var req service.RenewLeaseRequest
+	if !decodeOrError(w, r, &req) {
+		return
+	}
+	result, err := s.Orchestrator.RenewLease(r.Context(), id, req, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
 	var req service.RegisterRunnerChannelRequest
@@ -493,12 +760,40 @@ func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request, id str
 	writeJSON(w, 200, map[string]string{"approval_id": approval, "status": "approved"})
 }
 func (s *Server) executeOperation(w http.ResponseWriter, r *http.Request, id string) {
-	result, err := s.Orchestrator.ExecuteFlash(r.Context(), id, actor(r))
+	result, err := s.Orchestrator.ExecuteHardwareOperation(r.Context(), id, actor(r))
 	if err != nil {
 		writeError(w, r.Context(), 500, err)
 		return
 	}
 	writeJSON(w, 200, result)
+}
+func (s *Server) createHardwareTestPlan(w http.ResponseWriter, r *http.Request) {
+	var req service.CreateHardwareTestPlanRequest
+	if !decodeOrError(w, r, &req) {
+		return
+	}
+	id, err := s.Orchestrator.CreateHardwareTestPlan(r.Context(), req, actor(r), correlation(r.Context()))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"hardware_test_plan_id": id, "status": "queued"})
+}
+func (s *Server) getHardwareTestPlan(w http.ResponseWriter, r *http.Request, id string) {
+	result, err := s.Orchestrator.GetHardwareTestPlan(r.Context(), id)
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+func (s *Server) advanceHardwareTestPlan(w http.ResponseWriter, r *http.Request, id string) {
+	result, err := s.Orchestrator.AdvanceHardwareTestPlan(r.Context(), id, actor(r))
+	if err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 func (s *Server) runValidator(w http.ResponseWriter, r *http.Request) {
 	var req service.RunValidatorRequest
@@ -511,6 +806,13 @@ func (s *Server) runValidator(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"validator_run_id": id, "status": status, "results": results})
+}
+func (s *Server) verifyArtifact(w http.ResponseWriter, r *http.Request, id string) {
+	if err := s.Orchestrator.VerifyArtifact(r.Context(), id, actor(r), correlation(r.Context())); err != nil {
+		writeError(w, r.Context(), 500, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"artifact_id": id, "status": "verified"})
 }
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
 	after, _ := strconv.ParseInt(r.URL.Query().Get("after"), 10, 64)

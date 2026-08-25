@@ -94,6 +94,9 @@ expect_code TASK-ALPHA-READY 200 POST /tasks/TASK-FUNC-A/status '{"status":"read
 expect_code TASK-BETA-READY 200 POST /tasks/TASK-FUNC-B/status '{"status":"ready"}'
 expect_code TASK-GAMMA-READY 200 POST /tasks/TASK-FUNC-G/status '{"status":"ready"}'
 expect_code TASK-DELTA-READY 200 POST /tasks/TASK-FUNC-D/status '{"status":"ready"}'
+request GET '/scheduler/ready?limit=8'
+scheduler_candidates="$(jq '[.items[] | select(.task_id == "TASK-FUNC-A")] | length' <<<"$LAST_BODY" 2>/dev/null || printf 0)"
+[[ "$LAST_CODE" == "200" && "$scheduler_candidates" == "1" ]] && record_result SCHEDULER-READY pass 'active project task selected deterministically' || record_result SCHEDULER-READY fail "$LAST_CODE $LAST_BODY"
 
 request POST /workspaces '{"project_id":"functional-alpha","task_id":"TASK-FUNC-A","worker_id":"functional-worker","base_ref":"main","read_only":false}'
 workspace_id="$(jq -r '.workspace_id // empty' <<<"$LAST_BODY")"
@@ -146,7 +149,10 @@ expect_code RUNNER-REMOTE-ENDPOINT-DENY 422 POST /runners '{"runner_id":"remote"
 
 request POST /leases '{"project_id":"functional-alpha","task_id":"TASK-FUNC-A","resource_type":"board","resource_id":"FUNCTIONAL-BOARD-1","purpose":"functional-test","ttl_seconds":300}'
 lease_id="$(jq -r '.lease_id // empty' <<<"$LAST_BODY")"
-[[ "$LAST_CODE" == "201" && -n "$lease_id" ]] && record_result LEASE-ACQUIRE pass "$lease_id" || record_result LEASE-ACQUIRE fail "$LAST_CODE $LAST_BODY"
+lease_token="$(jq -r '.fencing_token // 0' <<<"$LAST_BODY")"
+[[ "$LAST_CODE" == "201" && -n "$lease_id" && "$lease_token" -gt 0 ]] && record_result LEASE-ACQUIRE pass "$lease_id token=$lease_token" || record_result LEASE-ACQUIRE fail "$LAST_CODE $LAST_BODY"
+expect_code LEASE-HEARTBEAT 200 POST "/leases/$lease_id/heartbeat" "{\"fencing_token\":$lease_token,\"ttl_seconds\":300}"
+expect_code LEASE-STALE-FENCE-DENY 403 POST "/leases/$lease_id/heartbeat" "{\"fencing_token\":$((lease_token+1)),\"ttl_seconds\":300}"
 expect_code LEASE-EXCLUSIVE 409 POST /leases '{"project_id":"functional-beta","task_id":"TASK-FUNC-B","resource_type":"board","resource_id":"FUNCTIONAL-BOARD-1","purpose":"conflict","ttl_seconds":300}'
 expect_code LEASE-RELEASE 204 DELETE "/leases/$lease_id"
 

@@ -16,8 +16,11 @@ import (
 type CLIKind string
 
 const (
-	CLICodex  CLIKind = "codex"
-	CLIClaude CLIKind = "claude-code"
+	CLICodex     CLIKind = "codex"
+	CLIClaude    CLIKind = "claude-code"
+	CLIHarness   CLIKind = "harness"
+	CLIOpenHands CLIKind = "openhands"
+	CLIDocsAgent CLIKind = "docsagent"
 )
 
 type CLIProvider struct {
@@ -129,9 +132,38 @@ func (p *CLIProvider) runCommand(ctx context.Context, req StartRequest) (json.Ra
 			return nil, fmt.Errorf("claude: %w: %s", err, truncateOutput(output))
 		}
 		return normalizeClaudeResult(output)
+	case CLIHarness, CLIOpenHands, CLIDocsAgent:
+		request, err := json.Marshal(map[string]any{"contract_version": "1.0", "worker_run_id": req.WorkerRunID, "project_id": req.ProjectID, "task_id": req.TaskID, "role_profile": req.RoleProfile, "workspace": req.Workspace, "prompt": req.Prompt, "allowed_tools": req.AllowedTools, "output_schema": req.OutputSchema, "context_manifest_id": req.ContextManifestID})
+		if err != nil {
+			return nil, err
+		}
+		command := exec.CommandContext(ctx, p.binary)
+		command.Dir = req.Workspace
+		command.Env = minimalProviderEnvironment()
+		command.Stdin = strings.NewReader(string(request))
+		output, err := command.CombinedOutput()
+		if err != nil {
+			return nil, fmt.Errorf("%s adapter: %w: %s", p.kind, err, truncateOutput(output))
+		}
+		if len(output) > 4<<20 {
+			return nil, fmt.Errorf("%s adapter output exceeds 4 MiB", p.kind)
+		}
+		return normalizeStructuredResult(output)
 	default:
 		return nil, errors.New("unknown CLI provider kind")
 	}
+}
+
+func minimalProviderEnvironment() []string {
+	allowed := map[string]bool{"PATH": true, "TMPDIR": true, "TEMP": true, "TMP": true, "LANG": true, "LC_ALL": true, "SYSTEMROOT": true}
+	values := make([]string, 0, len(allowed))
+	for _, item := range os.Environ() {
+		key, _, _ := strings.Cut(item, "=")
+		if allowed[strings.ToUpper(key)] {
+			values = append(values, item)
+		}
+	}
+	return values
 }
 
 func (p *CLIProvider) Send(context.Context, string, Message) error {

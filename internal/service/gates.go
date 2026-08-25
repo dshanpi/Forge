@@ -61,13 +61,14 @@ func (o *Orchestrator) RecordGate(ctx context.Context, req RecordGateRequest, ac
 	authoritative := req.Environment == "real" && req.Status == "pass" && len(req.EvidenceRefs) > 0
 	if authoritative {
 		for _, evidenceID := range req.EvidenceRefs {
-			var count int
-			if err := o.Store.DB().QueryRowContext(ctx, `SELECT count(*) FROM evidence WHERE evidence_id=? AND project_id=?`, evidenceID, req.ProjectID).Scan(&count); err != nil {
+			var count, authoritativeCount int
+			if err := o.Store.DB().QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(authoritative),0) FROM evidence WHERE evidence_id=? AND project_id=?`, evidenceID, req.ProjectID).Scan(&count, &authoritativeCount); err != nil {
 				return GateRecord{}, err
 			}
 			if count != 1 {
-				return GateRecord{}, fmt.Errorf("%w: authoritative gate evidence %s is not persisted for this project", ErrValidation, evidenceID)
+				return GateRecord{}, fmt.Errorf("%w: gate evidence %s is not persisted for this project", ErrValidation, evidenceID)
 			}
+			authoritative = authoritative && authoritativeCount == 1
 		}
 	}
 	gate := GateRecord{ID: req.ID, ProjectID: req.ProjectID, TaskID: req.TaskID, GateKey: req.GateKey, GateType: req.GateType, Status: req.Status, Environment: req.Environment, Authoritative: authoritative, SourceType: req.SourceType, SourceID: req.SourceID, EvidenceRefs: req.EvidenceRefs, Details: req.Details, RecordedBy: actor, RecordedAt: nowString(), CorrelationID: correlation}

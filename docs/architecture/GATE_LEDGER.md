@@ -6,7 +6,7 @@
 
 - `simulated`：允许记录 pass/fail/blocked/inconclusive，但永远 `authoritative=false`。
 - `unspecified`：永远非权威，用于尚未分类的诊断事实。
-- `real`：只有 `status=pass` 且每个 Evidence ID 已经在同一项目持久化时，系统才计算为 `authoritative=true`。
+- `real`：只有 `status=pass` 且每个 Evidence ID 已经在同一项目持久化、并由其可信生产者显式标记为权威来源时，系统才计算为 `authoritative=true`。
 - 客户端不能直接提交 authoritative 字段；该值由后端计算。
 - 模拟 Runner、模拟 Provider 或模拟构建不得解除真实 HIL、正式发布、正式文档发布门禁。
 

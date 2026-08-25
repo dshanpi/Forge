@@ -136,3 +136,36 @@ func TestSupervisorPlanAPI(t *testing.T) {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
 }
+
+func TestStructuredSupervisorRunAPI(t *testing.T) {
+	server := testServer(t, "")
+	call := func(method, path string, body any) *httptest.ResponseRecorder {
+		data, _ := json.Marshal(body)
+		request := httptest.NewRequest(method, path, bytes.NewReader(data))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		return response
+	}
+	if response := call(http.MethodPost, "/api/v1/projects", map[string]any{"project_id": "structured", "name": "Structured", "repository_url": "/tmp/structured", "board_profile_id": "board"}); response.Code != http.StatusCreated {
+		t.Fatalf("create status=%d body=%s", response.Code, response.Body.String())
+	}
+	response := call(http.MethodPost, "/api/v1/supervisor/runs", map[string]any{"project_id": "structured", "trigger_type": "user", "trigger_ref": "api-test"})
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("run status=%d body=%s", response.Code, response.Body.String())
+	}
+	var run map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	runID := run["supervisor_run_id"].(string)
+	decision := map[string]any{"decision_version": "1.0", "summary": "wait for baseline", "observations": []any{}, "hypotheses": []any{}, "actions": []any{map[string]any{"action_id": "ACTION-ASK", "type": "ASK_USER", "project_id": "structured", "reason": "baseline is missing"}}, "completion_assessment": map[string]any{"can_deliver": false}, "confidence": 0.9}
+	response = call(http.MethodPost, "/api/v1/supervisor/runs/"+runID+"/decisions", decision)
+	if response.Code != http.StatusAccepted || !bytes.Contains(response.Body.Bytes(), []byte(`"status":"accepted"`)) {
+		t.Fatalf("decision status=%d body=%s", response.Code, response.Body.String())
+	}
+	response = call(http.MethodGet, "/api/v1/supervisor/runs/"+runID, nil)
+	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte(`"status":"applied"`)) {
+		t.Fatalf("get status=%d body=%s", response.Code, response.Body.String())
+	}
+}

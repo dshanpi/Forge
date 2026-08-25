@@ -35,12 +35,22 @@ func main() {
 	}
 	defer db.Close()
 	hub := events.NewHub(512)
-	configuredProviders := []worker.Provider{worker.NewSimulatedProvider("codex-sim"), worker.NewSimulatedProvider("claude-code-sim"), worker.NewSimulatedProvider("docsagent-sim")}
+	configuredProviders := []worker.Provider{worker.NewSimulatedProvider("codex-sim"), worker.NewSimulatedProvider("claude-code-sim"), worker.NewSimulatedProvider("harness-sim"), worker.NewSimulatedProvider("openhands-sim"), worker.NewSimulatedProvider("docsagent-sim")}
 	if binary := findProviderBinary("codex", "FORGE_CODEX_BIN"); binary != "" {
 		configuredProviders = append(configuredProviders, worker.NewCLIProvider("codex", worker.CLICodex, binary))
 	}
 	if binary := findProviderBinary("claude", "FORGE_CLAUDE_BIN"); binary != "" {
 		configuredProviders = append(configuredProviders, worker.NewCLIProvider("claude-code", worker.CLIClaude, binary))
+	}
+	for _, configured := range []struct {
+		name, environment string
+		kind              worker.CLIKind
+	}{{"harness", "FORGE_HARNESS_ADAPTER_BIN", worker.CLIHarness}, {"openhands", "FORGE_OPENHANDS_ADAPTER_BIN", worker.CLIOpenHands}, {"docsagent", "FORGE_DOCSAGENT_ADAPTER_BIN", worker.CLIDocsAgent}} {
+		if binary := os.Getenv(configured.environment); binary != "" {
+			if info, err := os.Stat(binary); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+				configuredProviders = append(configuredProviders, worker.NewCLIProvider(configured.name, configured.kind, binary))
+			}
+		}
 	}
 	providers := worker.NewRegistry(configuredProviders...)
 	orchestrator := service.New(db, hub, providers)
@@ -50,6 +60,22 @@ func main() {
 	if err := orchestrator.ReconcileAfterRestart(context.Background()); err != nil {
 		log.Fatal(err)
 	}
+	dispatchContext, stopDispatch := context.WithCancel(context.Background())
+	defer stopDispatch()
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if _, err := orchestrator.DispatchOutbox(dispatchContext, 200); err != nil && !errors.Is(err, context.Canceled) {
+				log.Printf("outbox dispatch failed: %v", err)
+			}
+			select {
+			case <-dispatchContext.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
 	server := api.New(orchestrator, os.Getenv("LYNX_AI_TOKEN"))
 	address := os.Getenv("LYNX_AI_LISTEN")
 	if address == "" {

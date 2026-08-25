@@ -5,15 +5,16 @@
 ## 当前可运行能力
 
 - Project、不可变 Requirement Baseline、Task DAG 和状态机；
-- SQLite WAL、事务内追加事件、correlation ID、幂等 Operation；
-- 独占资源租约、Worker 并发配额、Provider 生命周期合同；
+- SQLite WAL、事务内追加事件与 Outbox、correlation ID、幂等 Operation、重启 reconciliation；
+- 公平调度、独占资源租约、fencing token、Worker 并发/重试/no-progress 和 Provider 生命周期合同；
 - Low/Medium 自动策略、High 审批、Critical 默认拒绝；
 - 自动需求工作台：需求预览、版本化基线确认、五节点 Task DAG、隔离 Worktree 和 Worker 自动启动；
 - 本机 Codex CLI 与 Claude Code Provider 自动发现；模拟 Provider保留用于合同测试，模拟结果不构成验收证据；
-- 确定性 Validator，以及 `pass/fail/blocked/inconclusive` 聚合；
-- 板卡多特征登记、烧录九项预检、外部 LYNX MCP Runner 注册与作用域指纹校验；
-- Artifact 内容 Hash、Docs Job、Delivery 前置条件；
-- REST API、带游标补放的 WebSocket 事件流和 React 项目总览。
+- 固定 Commit 的本地/SSH BuildRun、内容寻址 Artifact、Hash 校验和 provenance；
+- 确定性 Validator/Evidence，以及 `pass/fail/blocked/inconclusive` 聚合和来源权威性约束；
+- 板卡多特征登记、烧录九项预检、外部 LYNX MCP Runner、原始日志证据与逐步 HardwareTestPlan；
+- 不可变 DocVersion、stale 传播、审批发布/回滚、Requirement Trace 与 Delivery Manifest；
+- REST API、带游标补放的 WebSocket 事件流和完整 React/Tauri 运维工作区。
 
 ## 启动
 
@@ -65,7 +66,7 @@ Linux 安装包输出到 `desktop/target/release/bundle/deb/`。Windows 构建�
 SUPERVISOR_API_TOKEN="$LYNX_AI_TOKEN" ./scripts/simulate-e2e.sh
 ```
 
-测试会建立临时 Git 仓库、独立 Worktree、模拟 Worker、模拟 LYNX Runner，并把门禁写入 SQLite 和 `data/simulations/`。模拟门禁即使状态是 `pass`，`authoritative` 也固定为 `false`；真实 PASS 必须引用同项目已经持久化的 Evidence。门禁 API 为 `GET/POST /api/v1/gates`。
+测试会建立临时 Git 仓库、独立 Worktree、模拟 Worker、模拟 LYNX Runner，并把门禁写入 SQLite 和 `data/simulations/`。模拟门禁即使状态是 `pass`，`authoritative` 也固定为 `false`；真实 PASS 必须引用同项目已经持久化且来源权威的 Evidence。门禁 API 为 `GET/POST /api/v1/gates`。
 
 服务只监听 `127.0.0.1:43127`。Token 应由启动器从系统密钥环注入，不能写入普通配置、日志或前端持久化存储。
 

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -12,6 +13,18 @@ func TestCLIOutputSchemasMatchResultContracts(t *testing.T) {
 		if err != nil || !json.Valid([]byte(schema)) {
 			t.Fatalf("schema %s is invalid: %v", id, err)
 		}
+	}
+}
+
+func TestProtocolProviderEnvironmentDoesNotLeakCredentials(t *testing.T) {
+	t.Setenv("FORGE_SECRET_TOKEN", "must-not-leak")
+	for _, value := range minimalProviderEnvironment() {
+		if strings.HasPrefix(value, "FORGE_SECRET_TOKEN=") {
+			t.Fatalf("credential leaked: %s", value)
+		}
+	}
+	if os.Getenv("FORGE_SECRET_TOKEN") == "" {
+		t.Fatal("test precondition missing")
 	}
 }
 

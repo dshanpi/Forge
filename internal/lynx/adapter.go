@@ -44,13 +44,15 @@ type FlashRequest struct {
 	FirmwareSHA256 string `json:"firmware_sha256"`
 	SourceCommit   string `json:"source_commit"`
 	LeaseID        string `json:"lease_id"`
+	FencingToken   int64  `json:"fencing_token"`
 }
 type FlashResult struct {
-	Status     string          `json:"status"`
-	Tool       string          `json:"tool"`
-	ExitCode   int             `json:"exit_code"`
-	RawLogPath string          `json:"raw_log_path"`
-	Details    json.RawMessage `json:"details"`
+	Status        string          `json:"status"`
+	Tool          string          `json:"tool"`
+	ExitCode      int             `json:"exit_code"`
+	RawLogPath    string          `json:"raw_log_path"`
+	Authoritative bool            `json:"authoritative"`
+	Details       json.RawMessage `json:"details"`
 }
 type PowerCycleRequest struct {
 	CorrelationID string `json:"correlation_id"`
@@ -58,10 +60,12 @@ type PowerCycleRequest struct {
 	TaskID        string `json:"task_id"`
 	BoardID       string `json:"board_id"`
 	LeaseID       string `json:"lease_id"`
+	FencingToken  int64  `json:"fencing_token"`
 }
 type ActionResult struct {
-	Status     string `json:"status"`
-	RawLogPath string `json:"raw_log_path"`
+	Status        string `json:"status"`
+	RawLogPath    string `json:"raw_log_path"`
+	Authoritative bool   `json:"authoritative"`
 }
 type SerialCaptureRequest struct {
 	CorrelationID  string `json:"correlation_id"`
@@ -69,12 +73,14 @@ type SerialCaptureRequest struct {
 	TaskID         string `json:"task_id"`
 	BoardID        string `json:"board_id"`
 	LeaseID        string `json:"lease_id"`
+	FencingToken   int64  `json:"fencing_token"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 type SerialCaptureResult struct {
-	Status     string `json:"status"`
-	RawLogPath string `json:"raw_log_path"`
-	Bytes      int64  `json:"bytes"`
+	Status        string `json:"status"`
+	RawLogPath    string `json:"raw_log_path"`
+	Bytes         int64  `json:"bytes"`
+	Authoritative bool   `json:"authoritative"`
 }
 
 type UnavailableAdapter struct{}
